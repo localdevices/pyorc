@@ -139,6 +139,42 @@ class MultiTransect(ORCBase):
             dask_gufunc_kwargs={"allow_rechunk": True},
         ).transpose(*depths.dims)
 
+    def weights_classes(self, interval: float = 0.1, per_sample: bool = False) -> xr.DataArray:
+        """Derive per-transect, or per-sample weights that balance water level classes.
+
+        Transects are grouped into classes of width `interval` [m] counted from the lowest `h_a`. Each class receives
+        a total weight of 1, shared equally by its transects, so every transect in a class of size n gets 1 / n.
+
+        Parameters
+        ----------
+        interval : float, optional
+            Width of the water level classes in meters, by default 0.1.
+        per_sample : bool, optional
+            If True, return weights per sample (point) instead of per transect, by default False.
+
+        Returns
+        -------
+        xr.DataArray
+            Weight per video, or per sample if `per_sample` is True, with the same coordinates as `h_a`.
+
+        """
+        if interval <= 0:
+            raise ValueError("interval must be positive")
+        h_a = self.h_a
+        # round before flooring to avoid float artefacts at class boundaries
+        classes = np.floor(np.round((h_a.values - h_a.values.min()) / interval, 9)).astype(int)
+        _, inverse, counts = np.unique(classes, return_inverse=True, return_counts=True)
+        weights = 1.0 / counts[inverse]
+        if per_sample:
+            weights = weights[:, None] * np.ones((1, self._obj["xcoords"].size))
+            return xr.DataArray(
+                weights,
+                dims=("video", "points"),
+                coords={"video": h_a.coords["video"], "points": self._obj["xcoords"]},
+                name="weights",
+            )
+        return xr.DataArray(weights, dims=h_a.dims, coords=h_a.coords, name="weights")
+
     def model_fit(
         self,
         model_name: str,
@@ -214,7 +250,11 @@ class MultiTransect(ORCBase):
         # get all input/output values in flattened form
         inputs = [getattr(self, name).values.flatten() for name in spec["inputs"]]
         output = getattr(self, spec["output"]).values.flatten()
-        if not isinstance(weights, (np.ndarray, list)):
+        if isinstance(weights, xr.DataArray):
+            # broadcast per-video weights to the shape of the output, flattened in the same order
+            output_da = getattr(self, spec["output"])
+            weights = weights.broadcast_like(output_da).transpose(*output_da.dims).values.flatten()
+        elif not isinstance(weights, (np.ndarray, list)):
             if np.ndim(weights) != 0:
                 raise ValueError("weights must be a scalar, list or numpy array")
             weights = np.ones_like(np.array(output), dtype=np.float64) * weights

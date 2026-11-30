@@ -140,3 +140,14 @@ def test_model_fit_with_fixed_parameter(multi_transect):
     assert params["S0"] == 0.0015
     assert set(params) == set(LOG_SHORE_PARAMS)
     assert result.x.size == 3  # as we fix 2 / 5 parameters, only 3 should be free and shown in optimization result
+
+
+def test_h_a_weights_sum_to_one_per_class(multi_transect):
+    mt = multi_transect.multi_transect
+    weights = mt.h_a_weights(interval=0.1)
+    h_a = mt.h_a.values
+    # classes: 0.02-0.09 (5 transects), 0.13-0.18 (2 transects), and the singletons 0.5, 1.0 and 2.0
+    assert np.allclose(weights.values[h_a < 0.1], 1 / 5)
+    assert np.allclose(weights.values[(h_a > 0.1) & (h_a < 0.2)], 1 / 2)
+    assert np.allclose(weights.values[h_a > 0.4], 1.0)
+    assert np.isclose(weights.sum(), 5.0)

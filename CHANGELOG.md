@@ -1,5 +1,11 @@
 ## [0.9.11] = 2026-11-XX
 ### Added
+- A new MultiTransect object. This combines multiple Transect instances into one single object which can be used
+  to study the behaviour of velocities within a cross section over multiple video analysis. Hydraulic models can be
+  applied and fitted on the combined data with very simple methods. This can be used e.g. to study changes in roughness
+  or bed elevation over time and seasons or predict velocities during night or fill in missing velocities within a
+  new analysis.
+
 ### Changed
 - Slight modification in memory cleanup in velocity processing with command line
 
