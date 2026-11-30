@@ -1,9 +1,12 @@
 """Multi-transect module for pyorc."""
 
+from typing import Dict, List
+
 import numpy as np
 import pandas as pd
 import xarray as xr
 
+from pyorc import models
 from pyorc.api.orcbase import ORCBase
 
 
@@ -135,3 +138,140 @@ class MultiTransect(ORCBase):
             output_dtypes=[float],
             dask_gufunc_kwargs={"allow_rechunk": True},
         ).transpose(*depths.dims)
+
+    def model_fit(
+        self,
+        model_name: str,
+        weights: float | List[float] = 1.0,
+        bounds: Dict[str, tuple[float, float]] | None = None,
+        initial: Dict[str, float] | None = None,
+        fix_params: Dict[str, float] | None = None,
+        **options,
+    ):
+        """Fit a registered model; weights must be a scalar or xarray.DataArray.
+
+        Parameters listed in `fix_params` are kept at the given value and are not optimized. The returned dictionary
+        contains all model parameters, fixed and fitted, and the second return value is the optimizer result, whose
+        `x` only holds the fitted (free) parameters.
+        """
+        from scipy.optimize import differential_evolution
+
+        try:
+            spec = models.MODEL_SPECS[model_name]
+        except KeyError as exc:
+            raise ValueError(f"Unknown hydraulic model: {model_name!r}") from exc
+
+        # select model
+        model_func = getattr(models, model_name)
+
+        parameter_bounds = spec["bounds"].copy()
+        # handling of specified parameter bounds
+        if bounds is not None:
+            unknown = bounds.keys() - parameter_bounds.keys()
+            if unknown:
+                raise ValueError(f"Unknown parameters for model {model_name!r}: {sorted(unknown)}")
+            parameter_bounds.update(bounds)
+
+        # retrieve search bounds
+        names = tuple(parameter_bounds)
+        bounds_array = np.asarray(list(parameter_bounds.values()), dtype=float)
+        if bounds_array.shape != (len(names), 2) or not np.isfinite(bounds_array).all():
+            raise ValueError("Bounds must contain finite (lower, upper) pairs")
+        lower_all, upper_all = bounds_array.T
+        if np.any(upper_all - lower_all <= 0):
+            raise ValueError("Each upper bound must be greater than its lower bound")
+
+        # handling of fixed parameters, these are excluded from the optimization
+        fix_params = {} if fix_params is None else fix_params
+        unknown = fix_params.keys() - parameter_bounds.keys()
+        if unknown:
+            raise ValueError(f"Unknown parameters for model {model_name!r}: {sorted(unknown)}")
+        if not all(np.isfinite(value) for value in fix_params.values()):
+            raise ValueError("Fixed parameter values must be finite")
+        # create boolean index for free parameters within full list of parameter names
+        free = np.asarray([name not in fix_params for name in names])
+        if not free.any():
+            raise ValueError("At least one parameter must be free to be optimized")
+        # values of all parameters, fixed ones are final, free ones are placeholders
+        template = np.asarray([fix_params.get(name, np.nan) for name in names], dtype=float)
+        # get the span and lower bounds for only the free parameters
+        lower, span = lower_all[free], (upper_all - lower_all)[free]
+        free_names = tuple(name for name, is_free in zip(names, free) if is_free)
+
+        # retrieve initial parameters
+        initial = spec["initial"] if initial is None else initial
+        if initial is not None:
+            if unknown_initial := set(initial) - set(names):
+                raise ValueError(f"Initial values for unknown parameters: {sorted(unknown_initial)}")
+            if missing_initial := set(free_names) - set(initial):
+                raise ValueError(f"Initial values must specify every free parameter: {sorted(missing_initial)}")
+            # create x0 in precise sorted order, only for free parameters
+            x0 = np.asarray([initial[name] for name in free_names], dtype=float)
+            if not np.isfinite(x0).all() or np.any((x0 < lower) | (x0 > lower + span)):
+                raise ValueError("Initial values must be finite and within bounds")
+            options["x0"] = (x0 - lower) / span
+
+        # get all input/output values in flattened form
+        inputs = [getattr(self, name).values.flatten() for name in spec["inputs"]]
+        output = getattr(self, spec["output"]).values.flatten()
+        if not isinstance(weights, (np.ndarray, list)):
+            if np.ndim(weights) != 0:
+                raise ValueError("weights must be a scalar, list or numpy array")
+            weights = np.ones_like(np.array(output), dtype=np.float64) * weights
+        else:
+            weights = np.atleast_1d(weights)
+        if np.any(np.atleast_1d(weights) < 0):
+            raise ValueError("Weights must be non-negative")
+        # add the weights, ensuring this also works with scalars
+        values = np.array(inputs + [output] + [weights])
+        # arrays = xr.broadcast(*xr.align(*arrays, join="exact"))
+        # values = [np.asarray(array.values).ravel() for array in arrays]
+        # *inputs, target, weights_array = values
+        valid = np.all(np.isfinite(values), axis=0)
+        valid &= weights > 0
+        valid &= np.abs(output) > 0  # absolute value of target must be a quantity
+
+        if not valid.any():
+            raise ValueError("No finite observations with positive weights")
+
+        *inputs, output, weights_array = values[:, valid]  # TODO test if transform is needed or not
+
+        x = tuple(value for value in inputs)
+        y = output
+        w = weights_array
+
+        result = differential_evolution(
+            models.wrap_mse_fixed,
+            bounds=[(0.0, 1.0)] * len(free_names),
+            args=(model_func, x, y, w, lower, span, template, free),
+            **options,
+        )
+        result.x = lower + result.x * span
+        params = dict(zip(names, template))
+        params.update(zip(free_names, result.x))
+        return params, result
+
+    def model_apply(self, model_name, **params):
+        """Apply the specified model to the transect data.
+
+        Parameters
+        ----------
+        model_name : str
+            Name of the model to apply.
+        **params : dict
+            Model parameters with values.
+
+        Returns
+        -------
+        np.ndarray
+            Model predictions for the transect data, following the same shape as the inputs
+
+        """
+        spec = models.MODEL_SPECS[model_name]
+        model_func = getattr(models, model_name)
+        # collect the inputs
+        # get all input/output values in flattened form
+        inputs = (getattr(self, name).values for name in spec["inputs"])
+
+        # full_params = [params[name] for name in spec["inputs"]]
+        return model_func(inputs, **params)

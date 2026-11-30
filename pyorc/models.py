@@ -2,6 +2,32 @@
 
 import numpy as np
 
+# model specifications are defined below. Any new model added should provide these in order to be compatible with
+# the accessor-based fitting framework.
+
+MODEL_SPECS = {
+    "log_wall": {
+        "inputs": ("depths",),
+        "output": "measured_velocities",
+        "bounds": {"k_st": (10, 60), "S0": (-0.1, 0.1)},
+        "initial": {"k_st": 30, "S0": 0.001},
+    },
+    "log_shore": {
+        "inputs": ("depths", "distance_to_shore"),
+        "output": "measured_velocities",
+        "bounds": {
+            "k_st": (10, 60),
+            "S0": (-0.1, 0.1),
+            "dist_scale": (0, 20),
+            "alpha": (1, 3),
+            "pw": (0, 0.5),
+        },
+        "initial": None,
+    },
+}
+
+# generic functions
+
 
 def strickler_to_z0(k_st, depth):
     """Convert Strickler roughness k_st [m^(1/3)/s] to roughness length z0 [m].
@@ -24,8 +50,41 @@ def strickler_to_z0(k_st, depth):
     return depth * np.exp(exponent)
 
 
-def log_shore_model(x, k_st=30, S0=0.005, dist_scale=0.0, alpha=1.0, pw=0.0):
-    """Compute the velocity as function of roughness and shape of u_star.
+# model functions
+
+
+def log_wall(x, k_st, S0):
+    """Compute the velocity using the standard log-wall model.
+
+    Parameters
+    ----------
+    x : tuple
+        Tuple containing (depth,).
+    k_st : float
+        Strickler roughness coefficient [m^(1/3)/s].
+    S0 : float
+        Bed slope.
+
+    Returns
+    -------
+    float
+        Velocity computed using the log-wall relationship.
+
+    """
+    g = 9.81
+    kappa = 0.4
+    depth = x[0]
+    z0 = strickler_to_z0(k_st, depth)
+    v_star = np.sign(S0) * np.sqrt(g * np.abs(S0) * depth)
+    v = np.maximum(np.log(np.maximum(depth, 1e-6) / np.maximum(z0, 1e-6)), 0) * v_star / kappa
+    return v
+
+
+def log_shore(x, k_st=30, S0=0.001, dist_scale=0.0, alpha=1.0, pw=0.0):
+    """Compute the velocity as function of roughness and shape of u_star from left-to-right.
+
+    This is a more advanced version of the standard log-wall model, using additional factors such as shore proximity
+    and water plants/boulders to modify the velocity profile. Typically used in natural streams.
 
     The following principles are used:
 
@@ -41,6 +100,23 @@ def log_shore_model(x, k_st=30, S0=0.005, dist_scale=0.0, alpha=1.0, pw=0.0):
         increases in secondary flows and energy loss with higher depth.
     - The overall velocity is then computed using the log-wall relationship, modified by the effects of shore proximity
         and water plants/boulders as per above.
+
+    Parameters
+    ----------
+    x : tuple
+        Tuple containing (depth, distance) where distance is the distance to the shore.
+    k_st : float, optional
+        Strickler roughness coefficient [m^(1/3)/s]. Default is 30.
+    S0 : float, optional
+        Bed slope. Default is 0.001.
+    dist_scale : float, optional
+        Scaling factor for the influence of shore proximity. Default is 0.0.
+    alpha : float, optional
+        Exponent for the shore proximity effect. Default is 1.0 (linear).
+    pw : float, optional
+        Power for the water plants/boulders effect. Default is 0.0, meaning no influence.
+
+
     """
     g = 9.81
     kappa = 0.4
@@ -69,7 +145,7 @@ def weighted_mse(pars, func, x, y, weights):
     y : array-like
         Observed target values.
     weights : array-like
-        predefined weights per sample
+        predefined weights per sample.
 
     Returns
     -------
@@ -114,4 +190,15 @@ def mse(pars, func, x, y):
 def wrap_mse(pars_iter, func, x, y, weights, lower, span):
     """Wrap function mse for optimization purposes with norm to real bounds."""
     real_params = lower + pars_iter * span
+    return weighted_mse(real_params, func, x, y, weights)
+
+
+def wrap_mse_fixed(pars_iter, func, x, y, weights, lower, span, template, free):
+    """Wrap function mse for optimization of free parameters only.
+
+    `template` holds all parameter values, with fixed parameters at their final value; `free` is a boolean mask
+    selecting the parameters that are optimized from normalized `pars_iter`.
+    """
+    real_params = np.array(template, dtype=float)
+    real_params[free] = lower + pars_iter * span
     return weighted_mse(real_params, func, x, y, weights)
