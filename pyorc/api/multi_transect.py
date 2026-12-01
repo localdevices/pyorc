@@ -1,21 +1,24 @@
 """Multi-transect module for pyorc."""
 
-from typing import Dict, List
-
 import numpy as np
 import pandas as pd
 import xarray as xr
+from typing import Dict, List
+from tqdm import tqdm
 
 from pyorc import models
 from pyorc.api.orcbase import ORCBase
 
+
+# list of variables that should be excluded in time concatenation
+STATIC_VARIABLES = ["xp", "yp", "xs", "ys", "x", "y", "xcoords", "ycoords", "zcoords", "cols", "rows"]
 
 @xr.register_dataset_accessor("multi_transect")
 class MultiTransect(ORCBase):
     """Transect functionalities that can be applied on ``xarray.Dataset``."""
 
     def __init__(self, xarray_obj):
-        """Initialize a multi-transect ``xarray.Dataset`` containing velocities in ``[points, videos]`` dimensions.
+        """Initialize a multi-transect ``xarray.Dataset`` containing velocities in ``[points, time]`` dimensions.
 
         Parameters
         ----------
@@ -26,31 +29,34 @@ class MultiTransect(ORCBase):
         super(MultiTransect, self).__init__(xarray_obj)
 
     @classmethod
-    def from_transects(cls, transects, dim="videos", dim_coords=None, quantile=0.5):
-        """Create a multi-transect by concatenating transects along videos.
+    def from_transects(cls, transects, time_coords=None, quantile=0.5, progress=False):
+        """Create a multi-transect by concatenating transects along videos from different times with same camera config.
 
         Parameters
         ----------
         transects : list of Transect
-            list of transect objects to concatenate along the videos dimension
-        dim : str, optional
-            name of the dimension along which to concatenate the transects (default: "videos")
-        dim_coords : list, optional
-            coordinates for the concatenation dimension (default: None)
+            list of transect objects to concatenate along the time dimension
+        time_coords : list, optional
+            coordinates for the concatenation time dimension (default: None)
         quantile : float, optional
             quantile to use for water level aggregation (default: 0.5)
 
         Examples
         --------
-        Create a ``MultiTransect`` from existing ``Transect`` objects:
+        Create a ``MultiTransect`` from two existing ``Transect`` objects:
 
         >>> multi_transect = MultiTransect.from_transects(
-        ...     [transect_1, transect_2], dim_coords=["video_1", "video_2"]
+        ...     [transect_1, transect_2],
+                time_coords=[
+                    datetime(2000, 1, 1, 12, 0, 0),
+                    datetime(2000, 1, 1, 13, 0, 0)
+                ]
         ... )
 
-        If ``dim_coords`` is not provided, the videos dimension will be indexed by integers starting from 0.
+        If ``time_coords`` is not provided, the time dimension will be indexed by integers starting from 0.
 
         """
+        dim_index = "time"  # fixed concatenation dimension
         # check that the coordinates are identical in all transects
         for name in ["xcoords", "ycoords", "zcoords"]:
             reference = transects[0][name]
@@ -61,20 +67,38 @@ class MultiTransect(ORCBase):
                     )
         # extract water level from each transect
         h = [transect.transect.h_a for transect in transects]
-        if dim_coords is not None:
-            if len(dim_coords) != len(transects):
-                raise ValueError("Length of dim_coords must match the number of transects")
-            dim_index = pd.Index(dim_coords, name=dim)
+        if time_coords is not None:
+            if len(time_coords) != len(transects):
+                raise ValueError("Length of time_coords must match the number of transects")
+            dim_index = pd.Index(time_coords, name="time")
+            # sort over the dim_index
+            transects = [transect for _, transect in sorted(zip(dim_index, transects), key=lambda x: x[0])]
+            # also sort time
+            dim_index = pd.Index(sorted(dim_index), name="time")
+
+        if progress:
+            transect_queue = list(tqdm(transects, desc="Processing transects"))
         else:
-            dim_index = dim  # range of ints used and also re-created with further concats
-        if quantile is None:
-            multi_transect = xr.concat(
-                [transect for transect in transects], dim=dim_index
-            )  # keep all quantiles if quantile is None
-        else:
-            multi_transect = xr.concat([transect.sel(quantile=quantile) for transect in transects], dim=dim_index)
+            transect_queue = transects
+        # prepare time dimension in each time-variable. This is much faster than letting xr.concat orchestrate this.
+        transects = [
+            t.assign(
+                {v: lambda t, v=v: t[v].expand_dims("time") for v in t.data_vars if v not in STATIC_VARIABLES}
+            ) for t in transect_queue
+        ]
+        if quantile is not None:
+            transects = [transect.sel(quantile=quantile) for transect in transects]
+        multi_transect = xr.concat(
+            transects,
+            dim=dim_index,
+            data_vars="minimal",      # Only concat variables that include the concat dim
+            coords="minimal",         # Only concat coordinates that include the concat dim
+            compat="override",        # Trust the first dataset's attributes/static vars without comparing
+            join="override"
+        )  # keep all quantiles if quantile is None
+
         # add the water levels
-        multi_transect["water_level"] = ("videos", h)
+        multi_transect["water_level"] = ("time", h)
         multi_transect["water_level"].attrs.update(
             {
                 "units": "m",
@@ -139,7 +163,7 @@ class MultiTransect(ORCBase):
             dask_gufunc_kwargs={"allow_rechunk": True},
         ).transpose(*depths.dims)
 
-    def weights_classes(self, interval: float = 0.1, per_sample: bool = False) -> xr.DataArray:
+    def get_weights(self, interval: float = 0.1, per_sample: bool = False) -> xr.DataArray:
         """Derive per-transect, or per-sample weights that balance water level classes.
 
         Transects are grouped into classes of width `interval` [m] counted from the lowest `h_a`. Each class receives
@@ -168,12 +192,17 @@ class MultiTransect(ORCBase):
         if per_sample:
             weights = weights[:, None] * np.ones((1, self._obj["xcoords"].size))
             return xr.DataArray(
-                weights,
-                dims=("video", "points"),
-                coords={"video": h_a.coords["video"], "points": self._obj["xcoords"]},
+                weights / weights.sum(),  # ensure all weights sum to 1
+                dims=("time", "points"),
+                coords={"time": h_a.coords["time"], "points": self._obj["xcoords"]},
                 name="weights",
             )
-        return xr.DataArray(weights, dims=h_a.dims, coords=h_a.coords, name="weights")
+        return xr.DataArray(
+            weights / weights.sum(),
+            dims=h_a.dims,
+            coords=h_a.coords,
+            name="weights"
+        )
 
     def model_fit(
         self,

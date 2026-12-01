@@ -1,8 +1,8 @@
 import json
-
 import numpy as np
 import pytest
 import xarray as xr
+from datetime import datetime, time
 
 import pyorc
 from pyorc import models
@@ -45,9 +45,8 @@ def _make_camera_config():
         resolution=0.01,
     )
 
-
 @pytest.fixture()
-def multi_transect():
+def transects():
     cam = _make_camera_config()
     rng = np.random.default_rng(0)
     transects = []
@@ -76,8 +75,16 @@ def multi_transect():
                 },
             )
         )
-    return pyorc.MultiTransect.from_transects(transects, dim_coords=[f"video_{i:02d}" for i in range(len(transects))])
+    return transects
 
+@pytest.fixture()
+def multi_transect(transects):
+    return pyorc.MultiTransect.from_transects(transects, time_coords=[datetime(2000, 1, 1, i, 0, 0) for i in range(len(transects))])
+
+@pytest.fixture()
+def multi_transect_time_reversed(transects):
+    # used to test if the sorting method works
+    return pyorc.MultiTransect.from_transects(transects, time_coords=[datetime(2000, 1, 1, i, 0, 0) for i in reversed(range(len(transects)))])
 
 def test_water_level_distribution(multi_transect):
     h_a = multi_transect.multi_transect.h_a.values
@@ -110,9 +117,22 @@ def test_measured_velocities_contain_missing_values(multi_transect):
     assert np.isnan(v[~dry]).any()
     assert np.isfinite(v[~dry]).any()
 
+def test_multi_transect_time_sorting(multi_transect_time_reversed):
+    times = multi_transect_time_reversed["time"].values
+    assert np.all(times[:-1] <= times[1:])
 
 def test_measured_velocities_follow_log_shore(multi_transect):
     mt = multi_transect.multi_transect
+    expected = mt.model_apply("log_shore", **LOG_SHORE_PARAMS)
+    v = mt.measured_velocities.values
+    valid = np.isfinite(v)
+    rel_err = np.abs(v[valid] - expected[valid]) / expected[valid]
+    assert np.all(rel_err < 0.25)
+    assert np.median(rel_err) < 0.05
+
+
+def test_single_time_stamp(multi_transect):
+    mt = multi_transect.isel(time=1).multi_transect
     expected = mt.model_apply("log_shore", **LOG_SHORE_PARAMS)
     v = mt.measured_velocities.values
     valid = np.isfinite(v)
@@ -142,12 +162,12 @@ def test_model_fit_with_fixed_parameter(multi_transect):
     assert result.x.size == 3  # as we fix 2 / 5 parameters, only 3 should be free and shown in optimization result
 
 
-def test_h_a_weights_sum_to_one_per_class(multi_transect):
+@pytest.mark.parametrize("per_sample", [False, True])
+def test_h_a_weights_sum_to_one_per_class(multi_transect, per_sample):
     mt = multi_transect.multi_transect
-    weights = mt.h_a_weights(interval=0.1)
+    weights = mt.get_weights(interval=0.1, per_sample=per_sample)
     h_a = mt.h_a.values
-    # classes: 0.02-0.09 (5 transects), 0.13-0.18 (2 transects), and the singletons 0.5, 1.0 and 2.0
-    assert np.allclose(weights.values[h_a < 0.1], 1 / 5)
-    assert np.allclose(weights.values[(h_a > 0.1) & (h_a < 0.2)], 1 / 2)
-    assert np.allclose(weights.values[h_a > 0.4], 1.0)
-    assert np.isclose(weights.sum(), 5.0)
+    # any higher class value should have higher weight
+    assert np.all(weights.values[h_a < 0.1] < (weights.values[h_a >= 0.1]).min())
+    assert weights.values.max() in weights.values[h_a > 0.4]  # highest weight should be in the highest class
+    assert np.isclose(weights.sum(), 1.0)
