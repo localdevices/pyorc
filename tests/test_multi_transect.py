@@ -1,8 +1,9 @@
 import json
+from datetime import datetime
+
 import numpy as np
 import pytest
 import xarray as xr
-from datetime import datetime, time
 
 import pyorc
 from pyorc import models
@@ -45,6 +46,7 @@ def _make_camera_config():
         resolution=0.01,
     )
 
+
 @pytest.fixture()
 def transects():
     cam = _make_camera_config()
@@ -77,14 +79,21 @@ def transects():
         )
     return transects
 
+
 @pytest.fixture()
 def multi_transect(transects):
-    return pyorc.MultiTransect.from_transects(transects, time_coords=[datetime(2000, 1, 1, i, 0, 0) for i in range(len(transects))])
+    return pyorc.MultiTransect.from_transects(
+        transects, time_coords=[datetime(2000, 1, 1, i, 0, 0) for i in range(len(transects))]
+    )
+
 
 @pytest.fixture()
 def multi_transect_time_reversed(transects):
     # used to test if the sorting method works
-    return pyorc.MultiTransect.from_transects(transects, time_coords=[datetime(2000, 1, 1, i, 0, 0) for i in reversed(range(len(transects)))])
+    return pyorc.MultiTransect.from_transects(
+        transects, time_coords=[datetime(2000, 1, 1, i, 0, 0) for i in reversed(range(len(transects)))]
+    )
+
 
 def test_water_level_distribution(multi_transect):
     h_a = multi_transect.multi_transect.h_a.values
@@ -93,6 +102,14 @@ def test_water_level_distribution(multi_transect):
     assert np.sum((h_a > 0) & (h_a < 0.1)) == 5
     assert np.sum((h_a >= 0.1) & (h_a < 0.2)) == 2
     assert np.sum(h_a >= 0.2) == 3
+
+
+def test_sel_subset_quantile_range(multi_transect):
+    mt = multi_transect.multi_transect
+    subset = mt.sel_quantile_range(q_min=0.1, q_max=0.8)
+    h_a = mt.h_a.values
+    mask = (h_a >= h_a[1]) & (h_a <= h_a[7])
+    assert np.all(subset.multi_transect.h_a.values == h_a[mask])
 
 
 def test_depths_match_water_levels_at_lowest_point(multi_transect):
@@ -117,9 +134,14 @@ def test_measured_velocities_contain_missing_values(multi_transect):
     assert np.isnan(v[~dry]).any()
     assert np.isfinite(v[~dry]).any()
 
+
 def test_multi_transect_time_sorting(multi_transect_time_reversed):
     times = multi_transect_time_reversed["time"].values
+    h_a = multi_transect_time_reversed["water_level"].values
     assert np.all(times[:-1] <= times[1:])
+    # water levels should be in the exact reverse order
+    assert np.all(h_a[:-1] >= h_a[1:])
+
 
 def test_measured_velocities_follow_log_shore(multi_transect):
     mt = multi_transect.multi_transect
@@ -165,9 +187,22 @@ def test_model_fit_with_fixed_parameter(multi_transect):
 @pytest.mark.parametrize("per_sample", [False, True])
 def test_h_a_weights_sum_to_one_per_class(multi_transect, per_sample):
     mt = multi_transect.multi_transect
-    weights = mt.get_weights(interval=0.1, per_sample=per_sample)
+    weights = mt.get_weights(per_sample=per_sample, dx=5)  # we set dx to 5 because we have only 10 samples
     h_a = mt.h_a.values
     # any higher class value should have higher weight
     assert np.all(weights.values[h_a < 0.1] < (weights.values[h_a >= 0.1]).min())
     assert weights.values.max() in weights.values[h_a > 0.4]  # highest weight should be in the highest class
     assert np.isclose(weights.sum(), 1.0)
+
+
+@pytest.mark.parametrize(("per_sample", "ndim"), [(False, 0), (True, 1)])
+def test_rmse(multi_transect, per_sample, ndim):
+    mt = multi_transect.multi_transect
+    expected = mt.model_apply("log_shore", **LOG_SHORE_PARAMS)
+    # store these in a new variable
+    mt._obj["v_model"] = (("time", "points"), expected)
+    # evaluate rmse
+    rmse = mt.rmse("v_eff_nofill", "v_model", per_sample=per_sample)
+    bias = mt.bias("v_eff_nofill", "v_model", per_sample=per_sample)
+    assert rmse.ndim == ndim
+    assert bias.ndim == ndim

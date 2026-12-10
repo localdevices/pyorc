@@ -22,7 +22,7 @@ MODEL_SPECS = {
             "alpha": (1, 3),
             "pw": (0, 0.5),
         },
-        "initial": None,
+        "initial": {"k_st": 30, "S0": 0.001, "dist_scale": 0.0, "alpha": 1.0, "pw": 0.2},
     },
 }
 

@@ -111,6 +111,37 @@ def depth_integrate(depth, v, v_corr=0.85, name="q"):
     return q
 
 
+def linear_derivative(x, y, window):
+    """Compute the local linear derivative of y with respect to x using a moving window.
+
+    Parameters
+    ----------
+    x : np.ndarray
+        Independent variable, assumed to be sorted.
+    y : np.ndarray
+        Dependent variable.
+    window : int
+        Size of the moving window for local linear fitting.
+
+    Returns
+    -------
+    dy_dx : np.ndarray
+        Local derivative of y with respect to x.
+
+    """
+    half_w = window // 2
+    dy_dx = np.empty_like(y, dtype=float)
+
+    for i in range(len(x)):
+        start = max(0, i - half_w)
+        end = min(len(x), i + half_w + 1)
+
+        # Fit a straight line (mx + b) to the local window, only store m
+        slope, _ = np.polyfit(x[start:end], y[start:end], deg=1)
+        dy_dx[i] = slope
+    return dy_dx
+
+
 def deserialize_attr(data_array, attr, dtype=np.array, args_parse=False):
     """Return a deserialized version of said property (assumed to be stored as a string) of DataArray.
 
