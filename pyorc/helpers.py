@@ -121,9 +121,9 @@ def deserialize_attr(data_array, attr, dtype=np.array, args_parse=False):
     attr : str
         name of attributes
     dtype : object type, optional
-        function will try to perform type(eval(attr)), default np.array
+        function will try to perform type(json.loads(attr)), default np.array
     args_parse : boolean, optional
-        if True, function will try to return type(*eval(attr)), assuming attribute contains list
+        if True, function will try to return type(*json.loads(attr)), assuming attribute contains list
         of arguments (default: False)
 
     Returns
@@ -135,8 +135,8 @@ def deserialize_attr(data_array, attr, dtype=np.array, args_parse=False):
     assert hasattr(data_array, attr), f'frames do not contain attribute with name "{attr}'
     attr_obj = getattr(data_array, attr)
     if args_parse:
-        return dtype(*eval(attr_obj))
-    return dtype(eval(attr_obj))
+        return dtype(*json.loads(attr_obj))
+    return dtype(json.loads(attr_obj))
 
 
 def get_axes(cols, rows, x, y):

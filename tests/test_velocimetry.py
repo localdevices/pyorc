@@ -1,6 +1,11 @@
+import json
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pytest
+import xarray as xr
+
+import pyorc
 
 try:
     # Try to import cartopy
@@ -48,3 +53,19 @@ def test_to_ugrid(piv, tmp_path):
     ds_ugrid = piv.velocimetry.to_ugrid()
     ds_ugrid.to_netcdf(fn)
     assert fn.exists()
+
+
+@pytest.mark.parametrize(
+    ("camera_shape", "exc", "match"),
+    [
+        ("__import__('os').system('id') or [720, 1280]", json.JSONDecodeError, "Expecting"),  # not JSON
+        ("[720]", ValueError, "must be a list of two integers"),  # too few values
+        ("[720, 1280, 3]", ValueError, "must be a list of two integers"),  # too many values
+        ('"720x1280"', ValueError, "must be a list of two integers"),  # not a list
+    ],
+)
+def test_camera_shape_invalid_raises(camera_shape, exc, match):
+    cc = pyorc.CameraConfig(height=720, width=1280)
+    ds = xr.Dataset(attrs={"camera_shape": camera_shape, "camera_config": cc.to_json(), "h_a": "0.0"})
+    with pytest.raises(exc, match=match):
+        _ = ds.velocimetry.camera_config
