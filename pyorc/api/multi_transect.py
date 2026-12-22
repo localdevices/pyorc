@@ -5,6 +5,7 @@ from typing import Dict, List
 import numpy as np
 import pandas as pd
 import xarray as xr
+from scipy.optimize import differential_evolution
 from tqdm import tqdm
 
 from pyorc import models
@@ -236,8 +237,6 @@ class MultiTransect(ORCBase):
         contains all model parameters, fixed and fitted, and the second return value is the optimizer result, whose
         `x` only holds the fitted (free) parameters.
         """
-        from scipy.optimize import differential_evolution
-
         try:
             spec = models.MODEL_SPECS[model_name]
         except KeyError as exc:
@@ -330,9 +329,11 @@ class MultiTransect(ORCBase):
             models.wrap_mse_fixed,
             bounds=[(0.0, 1.0)] * len(free_names),
             args=(model_func, x, y, w, lower, span, template, free),
-            updating="deferred",
-            seed=0,
-            popsize=10,
+            # updating="deferred",
+            # seed=0,
+            # popsize=10,
+            # workers=4,
+            # init="latinhypercube",
             **options,
         )
         result.x = lower + result.x * span
@@ -387,12 +388,14 @@ class MultiTransect(ORCBase):
         """
         v1 = getattr(self._obj, var_name_1).values
         v2 = getattr(self._obj, var_name_2).values
-        if fraction:
-            v1 = v1 / np.maximum(v2, 1e-6)
-            v2 = 1.0
         if per_sample:
-            return np.sqrt(np.nanmean((v1 - v2) ** 2, axis=1))
-        return np.sqrt(np.nanmean((v1 - v2) ** 2))
+            axis = 1
+        else:
+            axis = None
+        if fraction:
+            # return per transect
+            return np.sqrt(np.nanmean((v1 - v2) ** 2, axis=axis)) / np.nanmean(np.abs(v2), axis=axis)
+        return np.sqrt(np.nanmean((v1 - v2) ** 2, axis=axis))
 
     def bias(self, var_name_1, var_name_2, per_sample=False, fraction=True):
         """Compute the bias between two variables.
@@ -416,9 +419,10 @@ class MultiTransect(ORCBase):
         """
         v1 = getattr(self._obj, var_name_1).values
         v2 = getattr(self._obj, var_name_2).values
-        if fraction:
-            v1 = v1 / np.maximum(v2, 1e-6)
-            v2 = 1.0
         if per_sample:
-            return np.nanmean(v1 - v2, axis=1)
-        return np.nanmean(v1 - v2)
+            axis = 1
+        else:
+            axis = None
+        if fraction:
+            return np.nanmean(v1 - v2, axis=axis) / np.nanmean(np.abs(v2), axis=axis)
+        return np.nanmean(v1 - v2, axis=axis)

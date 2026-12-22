@@ -177,7 +177,7 @@ def test_fit_model(multi_transect):
 def test_model_fit_with_fixed_parameter(multi_transect):
     mt = multi_transect.multi_transect
     params, result = mt.model_fit(
-        model_name="log_shore", fix_params={"S0": 0.0015, "alpha": 1.5}, seed=0, maxiter=20, polish=False
+        model_name="log_shore", fix_params={"S0": 0.0015, "alpha": 1.5}, maxiter=20, polish=False
     )
     assert params["S0"] == 0.0015
     assert set(params) == set(LOG_SHORE_PARAMS)

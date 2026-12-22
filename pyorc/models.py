@@ -136,8 +136,9 @@ def weighted_mse(pars, func, x, y, weights):
 
     Parameters
     ----------
-    pars : list or tuple
-        Parameters passed to func.
+    pars : list, tuple or array-like
+        Parameters passed to func. Either one value per parameter, or a 2D array of shape (n_params, n_population)
+        holding a population of parameter sets.
     func : callable
         Model function returning predicted y.
     x : tuple or array-like
@@ -149,11 +150,18 @@ def weighted_mse(pars, func, x, y, weights):
 
     Returns
     -------
-    float
-        Weighted mean squared error.
+    float or np.ndarray
+        Weighted mean squared error. For a 2D `pars`, one value per population member, shape (n_population,).
 
     """
     y = np.asarray(y)
+    if np.ndim(pars) == 2:
+        # parameters become columns and inputs rows, so the model is evaluated for all members and samples at once
+        pars_b = [np.asarray(par)[:, np.newaxis] for par in pars]
+        x_b = tuple(np.asarray(xi)[np.newaxis, :] for xi in x)
+        y_pred = np.broadcast_to(func(x_b, *pars_b), (len(pars_b[0]), y.size))
+        squared_errors = (y_pred - y) ** 2
+        return np.sum(weights * squared_errors, axis=-1) / np.sum(weights)
     y_pred = func(x, *pars)
 
     # Weighted mean squared error
@@ -197,8 +205,18 @@ def wrap_mse_fixed(pars_iter, func, x, y, weights, lower, span, template, free):
     """Wrap function mse for optimization of free parameters only.
 
     `template` holds all parameter values, with fixed parameters at their final value; `free` is a boolean mask
-    selecting the parameters that are optimized from normalized `pars_iter`.
+    selecting the parameters that are optimized from normalized `pars_iter`. `pars_iter` can be a 1D array of one
+    parameter set, or a 2D array of shape (n_free_params, n_population) as passed by `differential_evolution` with
+    `vectorized=True`, in which case MSE is returned for each population member.
     """
-    real_params = np.array(template, dtype=float)
-    real_params[free] = lower + pars_iter * span
+    if np.ndim(pars_iter) == 2:
+        lower_b = np.asarray(lower)[:, np.newaxis]
+        span_b = np.asarray(span)[:, np.newaxis]
+        real_params = np.broadcast_to(
+            np.asarray(template, dtype=float)[:, np.newaxis], (len(template), pars_iter.shape[1])
+        ).copy()
+        real_params[free] = lower_b + pars_iter * span_b
+    else:
+        real_params = np.array(template, dtype=float)
+        real_params[free] = lower + pars_iter * span
     return weighted_mse(real_params, func, x, y, weights)
