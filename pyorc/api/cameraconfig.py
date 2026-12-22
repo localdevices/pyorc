@@ -13,7 +13,7 @@ import shapely.geometry
 from pyproj import CRS, Transformer
 from pyproj.exceptions import CRSError
 from rasterio.features import rasterize
-from shapely import ops, wkt
+from shapely import transform, wkt
 from shapely.geometry import LineString, Point, Polygon
 
 from pyorc import cv, helpers, plot_helpers
@@ -1385,7 +1385,7 @@ class CameraConfig:
                 transformer = Transformer.from_crs(
                     CRS.from_user_input(self.crs), CRS.from_epsg(4326), always_xy=True
                 ).transform
-                points = [ops.transform(transformer, p) for p in points]
+                points = [transform(p, transformer, interleaved=False) for p in points]
             if mode == "geographical":
                 xmin, ymin, xmax, ymax = list(np.array(LineString(points).bounds))
                 extent = [xmin - buffer, xmax + buffer, ymin - buffer, ymax + buffer]
@@ -1545,7 +1545,7 @@ class CameraConfig:
         bbox = self.get_bbox(mode=mode, h_a=h_a, within_image=within_image)
         if mode == "geographical" and transformer is not None:
             # geographical projection is needed
-            bbox = ops.transform(transformer, bbox)
+            bbox = transform(bbox, transformer, interleaved=False)
         if mode == "3d":
             return plot_helpers.plot_3d_polygon(bbox, ax=ax, **kwargs)
         return plot_helpers.plot_polygon(bbox, ax=ax, **kwargs)
