@@ -1,3 +1,17 @@
+## [Unreleased]
+### Added
+### Changed
+- `camera_shape` attribute of results is parsed with `json.loads` and must be a list of two integers, otherwise a
+  `ValueError` is raised.
+### Deprecated
+### Removed
+- Deprecated loading of results whose camera configuration has no `height` and/or `width` (results created with
+  pyorc < 0.3.0). Such results must be recreated or resaved with a newer version of pyorc.
+### Fixed
+- `camera_shape` and `camera_config` no longer use `eval()` on attributes read from NetCDF files, which allowed arbitrary
+  code execution when opening a crafted file (CWE-95, [#317](https://github.com/localdevices/pyorc/issues/317)).
+
+
 ## [0.9.11] = 2026-11-XX
 ### Added
 - A new MultiTransect object. This combines multiple Transect instances into one single object which can be used

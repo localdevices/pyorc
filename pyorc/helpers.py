@@ -142,34 +142,6 @@ def linear_derivative(x, y, window):
     return dy_dx
 
 
-def deserialize_attr(data_array, attr, dtype=np.array, args_parse=False):
-    """Return a deserialized version of said property (assumed to be stored as a string) of DataArray.
-
-    Parameters
-    ----------
-    data_array : xr.DataArray
-        attributes of interest
-    attr : str
-        name of attributes
-    dtype : object type, optional
-        function will try to perform type(eval(attr)), default np.array
-    args_parse : boolean, optional
-        if True, function will try to return type(*eval(attr)), assuming attribute contains list
-        of arguments (default: False)
-
-    Returns
-    -------
-    parsed_arg : type defined by user
-        parsed attribute, of type defined by arg type
-
-    """
-    assert hasattr(data_array, attr), f'frames do not contain attribute with name "{attr}'
-    attr_obj = getattr(data_array, attr)
-    if args_parse:
-        return dtype(*eval(attr_obj))
-    return dtype(eval(attr_obj))
-
-
 def get_axes(cols, rows, x, y):
     """Retrieve a locally spaced axes for surface velocimetry results.
 

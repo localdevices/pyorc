@@ -13,9 +13,9 @@ import numpy as np
 from matplotlib import patheffects
 from scipy.interpolate import interp1d
 from scipy.optimize import differential_evolution
-from shapely import affinity, force_2d, force_3d, geometry
+from shapely import affinity, force_2d, force_3d, geometry, transform
 from shapely.affinity import rotate, translate
-from shapely.ops import polygonize, split, transform
+from shapely.ops import polygonize, split
 
 from .cameraconfig import CameraConfig, cv, plot_helpers
 
@@ -624,7 +624,9 @@ class CrossSection:
         # only use most extreme lines in case multiple crossings occur
         if len(csl) < 2:
             raise ValueError("Bounding box cannot be created, as water line does not cross land at least twice.")
-        csl_2d = [transform(lambda *args: args[:2], line) for line in csl]  # make 2D for bounding box creation
+        csl_2d = [
+            transform(line, lambda *args: args[:2], interleaved=False) for line in csl
+        ]  # make 2D for bounding box creation
         line1 = csl_2d[0]
         line2 = csl_2d[-1]
 
